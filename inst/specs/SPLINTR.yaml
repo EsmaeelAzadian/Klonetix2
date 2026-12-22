@@ -1,0 +1,112 @@
+# Klonetix barcode specification
+# One file describes one barcoding technology: where the barcode sits in each
+# read, which way it is read, and which sequence patterns are valid.
+spec_version: 1
+name: SPLINTR
+description: >
+  SPLINTR lentiviral barcodes (Fennell et al. 2022, Nature). 60-bp barcode
+  with a strong/weak (S/W) structural pattern that differs between the GFP,
+  BFP and mCherry libraries. Amplicon sequencing, R1 reads the barcode
+  forward after the R1 anchor, R2 reads it reverse-complemented after the
+  R2 anchor.
+assay: bulk_amplicon
+barcode:
+  length: 60
+  min_length: 40          # shortest fragment that still identifies a barcode
+  pattern_mismatches: 2   # positions that may break the library pattern (real barcodes and
+                          # ~1% of V1 reference entries do); the best-fitting library must be unique
+  libraries:              # IUPAC patterns, one per library (5'->3', R1 orientation)
+    GFP: NNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSW
+    BFP: NNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWSNNWSWNNSWS
+    mCh: NWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNSNWNS
+reads:
+  R1:
+    anchor: CTGACCATGTACGATTGACTA   # constant sequence just 5' of the barcode
+    anchor_mismatches: 1
+    orientation: forward            # barcode read 5'->3' (covers its start)
+  R2:
+    anchor: CTAGTCAGTACGCATTAGCA
+    anchor_mismatches: 1
+    orientation: reverse            # reverse complement (covers its end)
+error_correction:
+  starcode_distance: auto           # 2 for windows >= 50 bp, else 1
+  starcode_ratio: 5
+references:
+  GFP: SPLINTR_GFP_V2_barcode_reference_library
+  BFP: SPLINTR_BFP_barcode_reference_library
+  mCh: SPLINTR_mCherry_barcode_reference_library
+
+# The barcode-level QC rules described for this technology, with the source of
+# each. `status` is what Klonetix's code does today, not what the rule asks for.
+# rules that act after counting rather than during it.
+rules:
+  - id: SPL-01
+    name: "Mean read quality floor"
+    does: "Discard a read whose average Phred score is below 30 before any barcode is called."
+    why: "A low-quality read is likely to carry miscalled bases, which would be read as a new barcode rather than as a damaged copy of a real one."
+    parameters: "min mean Phred = 30"
+    source: "Fennell_2021 (Nature, SPLINTR), p. 8"
+    quote: "Sequences were removed if they had an average Phred (Q) score of less than 30"
+    status: not implemented
+    note: "Klonetix does not filter reads on mean quality. A read with miscalled bases is caught by the anchor and the library base pattern, and its barcode by Starcode, which merges it into its parent."
+  - id: SPL-02
+    name: "Structural pattern match"
+    does: "Require the barcode to match the library's expected sequence pattern (the SPLINTR semi-random pattern of fixed and variable positions) after the flanking constant sequences are trimmed."
+    why: "The pattern is a property of how the library was synthesised, so a sequence that breaks it cannot be a library barcode whatever its read count."
+    parameters: "IUPAC pattern from the spec; pattern_mismatches"
+    source: "Fennell_2021 (Nature, SPLINTR), p. 8"
+    quote: "if the sequence did not follow the expected barcode library sequence pattern"
+    status: implemented
+  - id: SPL-03
+    name: "Starcode clustering of error copies"
+    does: "Cluster barcodes by sequence similarity and merge each cluster into one consensus barcode."
+    why: "PCR and sequencing errors produce many near-copies of an abundant barcode; without merging, each is counted as a separate clone."
+    parameters: "Starcode (message passing), distance from the spec"
+    source: "Fennell_2021 (Nature, SPLINTR), p. 8"
+    quote: "Barcodes were then collapsed into a consensus barcode library using the sequence clustering algorithm, Starcode"
+    status: implemented
+  - id: SPL-05
+    name: "Reference library PCR-replicate agreement"
+    does: "When building the reference library, require a barcode to appear in both technical replicate PCRs."
+    why: "An error copy or a chimera is unlikely to recur independently in a second PCR of the same pool, so agreement between replicates separates real library members from artefacts."
+    parameters: "present in 2 of 2 technical PCRs"
+    source: "Fennell_2021 (Nature, SPLINTR), p. 8"
+    quote: "or any barcodes that were not present in both technical replicate PCRs were not included in the final reference library"
+    status: partial
+  - id: SPL-06
+    name: "Reference-library membership"
+    does: "Match each barcode against the sequenced reference library; a barcode outside the library is flagged rather than assumed real."
+    why: "The library is a closed, known set, so membership is strong positive evidence and absence is a reason to look twice."
+    parameters: "reference FASTA/table; exact then partial match"
+    source: "Fennell_2021 (Nature, SPLINTR), p. 8"
+    quote: "reference libraries that were used for downstream alignment and analysis"
+    status: implemented
+  - id: GEN-01
+    name: "Sequence clustering with a distance threshold"
+    does: "Cluster barcodes within a distance (Hamming or Levenshtein) and merge each cluster into its most abundant member."
+    why: "It is the one rule every tool implements, because error copies are the dominant artefact."
+    parameters: "dist_threshold = 1, dist_method = hamm, cluster_method = greedy"
+    source: "CellBarcode (cb_devel) R/method-cure_barcode.R:103-107"
+    status: implemented
+  - id: GEN-02
+    name: "Read-depth cutoff, default OFF"
+    does: "Drop barcodes below a read count, with the default set to zero so nothing is dropped unless the user asks."
+    why: "The tool's authors made the cutoff opt-in, which is evidence that a non-zero default is a choice and not a necessity."
+    parameters: "depth = 0 by default"
+    source: "CellBarcode (cb_devel) R/method-cure_barcode.R:46"
+    status: not implemented
+  - id: GEN-03
+    name: "Abundance-ratio condition for merging"
+    does: "Merge a barcode into a near neighbour only when the neighbour is much more abundant."
+    why: "Two genuinely distinct clones can lie within the error distance by chance; without an abundance ratio the rule would merge them and lose one."
+    parameters: "satellite_ratio = 0.01; count_threshold in CellBarcode"
+    source: "Klonetix-v2/R/assign.R (.find_satellites):209-232"
+    status: implemented
+  - id: GEN-05
+    name: "Index hopping and chimera awareness"
+    does: "Treat a barcode whose count in one sample is small relative to its count in another sample of the same run as a likely hop or chimera."
+    why: "On patterned flow cells free adapters reassign reads between samples, which creates a low-level copy of an abundant clone in every other sample of the run."
+    parameters: "ratio of counts between samples of one run"
+    source: "no published source; see klonetix_note"
+    status: not implemented
+# ---- end rules ----

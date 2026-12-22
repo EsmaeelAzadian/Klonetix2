@@ -1,0 +1,15 @@
+.Rproj.user
+.Rhistory
+.Rdata
+.httr-oauth
+.DS_Store
+.quarto
+*.o
+*.so
+src/*.dll
+.Renviron
+agent_log.jsonl
+.Rprofile
+tutorials/reference/
+tutorials/counts/
+tests/testthat/_problems/

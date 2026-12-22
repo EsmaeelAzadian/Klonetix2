@@ -1,0 +1,52 @@
+Package: Klonetix
+Title: Analysis Toolkit for SPLINTR Barcode Data
+Version: 0.7.17
+Authors@R:
+    person("Esmaeel", "Azadian", email = "azadian.es@gmail.com", role = c("aut", "cre"))
+Description: Processing, error correction, filtering, visualisation and analysis
+    of clonal barcode data generated with the SPLINTR method. Extracts barcodes
+    from plain or gzipped FASTQ in any read layout, assigns them with a
+    reference-first / Starcode / reference-free strategy, and stores results in
+    a SummarizedExperiment for downstream analysis and plotting.
+URL: https://github.com/EsmaeelAzadian/Klonetix2
+BugReports: https://github.com/EsmaeelAzadian/Klonetix2/issues
+License: file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+LinkingTo:
+    Rcpp
+SystemRequirements: zlib; Starcode (>= 1.4, optional, external program) for
+    error-correction clustering <https://github.com/gui11aume/starcode>
+Depends:
+    R (>= 4.1.0)
+Imports:
+    yaml,
+    curl (>= 5.0.0),
+    digest,
+    Rcpp,
+    methods,
+    parallel,
+    SummarizedExperiment,
+    S4Vectors,
+    ggplot2,
+    data.table,
+    scales,
+    uwot,
+    ComplexUpset,
+    stats,
+    utils,
+    grDevices
+Suggests:
+    Matrix,
+    colorspace,
+    png,
+    ragg,
+    R.utils,
+    plotly,
+    testthat (>= 3.0.0),
+    withr,
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.0

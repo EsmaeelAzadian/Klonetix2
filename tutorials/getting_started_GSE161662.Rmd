@@ -1,0 +1,745 @@
+---
+title: "Getting started with Klonetix"
+subtitle: "Esmaeel Azadian, Naik lab, WEHI, December 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    self_contained: true
+---
+
+```{r setup, include = FALSE, purl = FALSE}
+# Plots use Liberation Sans when it is installed, otherwise Nimbus Sans (the same letter shapes as Helvetica)
+fams <- unique(systemfonts::system_fonts()$family)
+FONT <- if ("Liberation Sans" %in% fams) "Liberation Sans" else if ("Nimbus Sans" %in% fams) "Nimbus Sans" else "sans"
+# ragg draws circle edges anti-aliased; the cairo png device fills them without, so the
+# bubble rims showed flat steps. ragg finds fonts by name, so the default family ("") and
+# "sans" are both pointed at FONT.
+if (FONT != "sans") {
+  fp <- function(b, i) systemfonts::match_fonts(FONT, weight = if (b) "bold" else "normal", italic = i)$path
+  for (nm in c("", "sans"))
+    systemfonts::register_font(nm, plain = fp(FALSE, FALSE), bold = fp(TRUE, FALSE),
+                               italic = fp(FALSE, TRUE), bolditalic = fp(TRUE, TRUE))
+}
+knitr::opts_chunk$set(message = TRUE, warning = TRUE, fig.width = 8, fig.height = 5,
+                      comment = "#>", collapse = TRUE, dpi = 110, dev = "ragg_png")
+here <- dirname(knitr::current_input(dir = TRUE))
+```
+
+<style>
+body, p, li, td, th, h1, h2, h3, h4, .subtitle, pre, code { color: #000 !important; }
+body, p, li, td, th, h1, h2, h3, h4, .subtitle { font-family: "Liberation Sans", "Nimbus Sans", Arial, sans-serif; }
+.box { border: 2px solid #2b6cb0; border-radius: 6px; padding: 8px 14px; margin: 12px 0 22px 0; background: #ebf4ff; }
+.notice { border: 2px solid #c53030; border-radius: 6px; padding: 8px 14px; margin: 12px 0 22px 0; background: #fff5f5; }
+</style>
+
+<div class="notice">
+<b>Notice!</b><br>
+<b>Unpublished Work - For the Synergy Grant Use Only!</b><br>
+This pipeline is part of an upcoming publication by the original authors. Please DO NOT
+distribute, reuse, or include any part of this code in publications or derivative tools
+without written permission. Please contact: azadian.es@wehi.edu.au, weber.ts@wehi.edu.au,
+naik.s@wehi.edu.au
+</div>
+
+## Introduction
+
+This guide takes you through the analysis of SPLINTR barcode data with the Klonetix
+package, from the FASTQ files to the plots and tables. Every step is shown on a published
+dataset, so you can run the whole guide first and then repeat it on your own data. Where
+something changes for your own data, a blue box says what.
+
+**Every function has a help page**, with all its settings: type `?` and its name, for
+example `?generate_count_matrix`. This guide uses the defaults, which suit most SPLINTR
+experiments, but you can change any of them.
+
+**The example experiment.** Fennell et al. (2022, *Nature* 601:125) barcoded the cells of a
+mouse leukaemia (MLL-AF9 + KrasG12D) with the SPLINTR GFP library, so that every cell
+carries its own barcode and passes it on to all its descendants. They
+transplanted 1 million of these cells into each of 3 Ptprca mice, which have a normal
+immune system, and 3 NSG mice, which are immune deficient. When the mice developed
+leukaemia, they took the bone marrow and the spleen of every mouse and sequenced the
+barcodes, together with the cells before transplant (the baseline). Every sample was
+amplified in two separate PCRs (PCR replicates) and each PCR was sequenced: 13 samples,
+26 FASTQ files.
+
+```{r design-figure, echo = FALSE, out.width = "100%", purl = FALSE, fig.cap = "The experimental design of Fennell et al. (2022), GEO series GSE161662."}
+knitr::include_graphics(file.path(here, "figures", "GSE161662_design.png"), rel_path = FALSE)
+```
+
+## Install Klonetix
+
+You only need to do this once, and again when there is a new version of Klonetix.
+
+**1. Restart R.** If an older version of Klonetix is loaded, R keeps using it until R is
+restarted. In RStudio: menu **Session > Restart R** (or Cmd + Shift + 0 on a Mac,
+Ctrl + Shift + F10 on Windows).
+
+**2. Install the packages needed to install Klonetix.** The code below installs only the
+ones you do not have yet. The packages that Klonetix itself uses (ggplot2 and others) are
+installed automatically with Klonetix in step 4, so you do not need to install them.
+
+```{r install-helpers, eval = FALSE, purl = FALSE}
+required_packages <- c("remotes", "BiocManager", "pkgbuild", "knitr", "rmarkdown")
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+```
+
+**3. Check that your computer can build packages.** Part of Klonetix is written in C++,
+which needs a compiler. This checks for one:
+
+```{r build-tools, eval = FALSE, purl = FALSE}
+library(pkgbuild)
+check_build_tools(debug = TRUE)
+```
+
+If it prints `Your system is ready to build packages!`, go on. If not, it says what is
+missing, and in RStudio it offers to install it: answer yes, wait until it finishes, and
+run the two lines again. On a Mac this installs the Xcode command line tools (a window
+opens; click Install); on Windows it is Rtools.
+
+**4. Install Klonetix:**
+
+```{r install, eval = FALSE, purl = FALSE}
+library(remotes)
+library(BiocManager)
+install_github("EsmaeelAzadian/Klonetix2", repos = repositories(), build_vignettes = TRUE, force = TRUE)
+```
+
+If R asks whether to update other packages, answer `a` (all) or `n` (none); either works.
+
+**5. Restart R again** (as in 1), so the new version is the one used.
+
+**6. Install Starcode.** Klonetix uses Starcode, a small program that merges sequencing
+errors into their barcode. This downloads and builds it, once:
+
+```{r starcode, eval = FALSE, purl = FALSE}
+library(Klonetix)
+install_starcode()
+```
+
+To check which version of Klonetix you have: `packageVersion("Klonetix")`.
+
+## Load the library
+
+Do this at the start of every R session:
+
+```{r load}
+library(Klonetix)
+```
+
+## Converting BCL to FASTQ
+
+Klonetix starts from FASTQ files. If you received FASTQ files (`.fastq.gz`), skip this
+section. If you have the raw BCL files from an Illumina sequencer, convert them to FASTQ
+first, in the Terminal or on your HPC:
+
+```
+# 1) Go to the folder of the sequencing run
+cd /path/to/your/sequencing/run
+
+# 2) (On an HPC) load the converter
+module load bcl-convert          # or: module load bcl2fastq
+
+# 3) Convert, with the sample sheet of the run
+bcl-convert --bcl-input-directory . --output-directory fastq --sample-sheet SampleSheet.csv
+# older sequencers and older installations use bcl2fastq instead:
+# bcl2fastq --sample-sheet SampleSheet.csv -o fastq
+```
+
+Klonetix reads both zipped (`.fastq.gz`) and unzipped (`.fastq`) FASTQ files, so there is
+no need to unzip them; zipped files take far less space. Put the FASTQ files of one
+experiment together in one folder; that folder is what you give Klonetix.
+
+## The example data
+
+### Download the FASTQ files
+
+The data are GEO series
+[GSE161662](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE161662); the reads are
+stored under the accession PRJNA679036. `download_fastq()` downloads the 26 FASTQ files (1.6 GB) from
+the European Nucleotide Archive into a folder called `GSE161662`:
+
+```{r download-fastq, eval = FALSE}
+download_fastq("PRJNA679036", "GSE161662")
+```
+
+* `"PRJNA679036"`: the accession of the reads.
+* `"GSE161662"`: the folder the FASTQ files go into.
+
+The download can take a while, and while it runs Klonetix may print lines about files
+that were refused or cut off by the server. These are not errors: Klonetix tries those
+files again by itself.
+
+* **If it ends with an error** saying that some files could not be downloaded, run the
+  same line again, now or later. Files already downloaded are kept, and a file cut off
+  half way is continued. There is nothing to delete or clean up.
+* **You only need to download once.** Running the line again when all files are there
+  downloads nothing; it only checks the files.
+
+<div class="box">
+<b>Short cut: skip the download and the counting.</b> If you do not want to download the
+1.6 GB of FASTQ files and want to go on with the guide faster, use the counted data, which
+come with Klonetix. Run these two lines and go straight to
+<a href="#step-3-add-the-sample-sheet-to-the-counts">Step 3</a>:
+<pre><code>se &lt;- example_counts()
+sheet &lt;- example_sample_sheet()</code></pre>
+<code>se</code> is the counted data of all 26 FASTQ files (what Step 2 makes), and
+<code>sheet</code> is the filled-in sample sheet (what Step 1 makes), copied into your
+working folder as <code>GSE161662_sample_sheet.csv</code> so you can open it in Excel.
+</div>
+
+## The reference list
+
+A reference list holds the barcodes of the plasmid library inserted into the cells. With
+a list, a read that matches a listed barcode, exactly or with a sequencing error, is
+counted for that barcode. Barcodes that are not in the list are kept if they are found in more than one FASTQ file. A list is
+optional, but it makes the error correction more reliable.
+
+### The published SPLINTR lists
+
+The authors of SPLINTR sequenced the GFP and BFP libraries and published the lists on
+GEO. If your cells were barcoded with these published SPLINTR libraries, these are the
+lists for your own data too. `download_splintr_reference()` downloads them into a folder
+called `reference`, and checks them:
+
+```{r reference}
+ref <- download_splintr_reference("reference")
+```
+
+* `"reference"`: the folder the lists go into.
+
+`ref` holds the paths of the two lists; Step 2 uses it. You only need to download them
+once: run again, the line finds them in the folder.
+
+### Your own list
+
+If your lab sequenced its own barcode library, give the path of that file instead:
+
+```{r own-reference, eval = FALSE}
+ref <- "my_library.fasta"
+```
+
+The file can be in one of two formats; use the one you have:
+
+**A FASTA file.** Each barcode takes two lines: a name line starting with `>`, then the
+sequence. Any names work (`>bc1`, `>GFP_Barcode_1`, ...); they are only used as the names
+of the barcodes:
+
+```
+>GFP_Barcode_1
+TCGACTGAGTTGGTCAAAGTTTGACTAAGTTCGTGTTTGTGTGTGCTAGTTAGTGGTTGT
+>GFP_Barcode_2
+CCGAGGGAGATAGAGGGTGTGTGTCGGTGTTGCAGCCTCAGACAGGTAGAGCGAGTTTGT
+```
+
+**A CSV file**, for example saved from Excel, with the sequences in one column and, if you
+like, the names in another:
+
+```
+Name,Sequence
+GFP_Barcode_1,TCGACTGAGTTGGTCAAAGTTTGACTAAGTTCGTGTTTGTGTGTGCTAGTTAGTGGTTGT
+GFP_Barcode_2,CCGAGGGAGATAGAGGGTGTGTGTCGGTGTTGCAGCCTCAGACAGGTAGAGCGAGTTTGT
+```
+
+Klonetix finds the sequence column by its name (`Sequence`, `Seq`, `Barcode`, in any
+capitals) or, failing that, as the one column that holds only DNA; the name column by its
+name (`Name` or `ID`), or else it numbers the barcodes. It prints which columns it used. A
+plain list of sequences, one per line, with no header, works too. Either file may be zipped
+(`.gz`). The sequences are the barcodes only, without the vector sequence around them. If
+you used more than one library, give all the files:
+`ref <- c("my_GFP_library.fasta", "my_BFP_library.csv")`.
+
+It is worth checking a new list once. `prepare_reference()` reads the list, removes
+repeated sequences, and marks "twins": pairs of barcodes that differ by only one base,
+which reads cannot tell apart:
+
+```{r check-reference, eval = FALSE}
+checked_ref <- prepare_reference(ref, flag_twins = TRUE)
+checked_ref
+```
+
+* `checked_ref`: a table with one row per barcode: its name (`ref_name`), its sequence
+  (`ref_seq`) and, for a twin, the group of twins it belongs to (`twin_group`). R prints
+  only its first and last rows. To see only the twins:
+  `checked_ref[!is.na(checked_ref$twin_group), ]`. To open it like a spreadsheet:
+  `View(checked_ref)`.
+
+### What if you do not have a reference list?
+
+Then do not make `ref`, and in Step 2 write `reference = NULL`. Klonetix finds the
+barcodes from the reads alone, and Starcode merges the sequencing errors into their
+barcode. This works well; the one thing it cannot do is tell a rare barcode from an error
+copy of a large barcode that differs from it by one base.
+
+## Step 1: The sample sheet
+
+Klonetix names each sample after its FASTQ file (`SRR13075801.fastq.gz` becomes
+`SRR13075801`). The sample sheet is a table, one row per FASTQ file, that tells Klonetix
+what each file is: which sample it comes from, which PCR replicate it is, and anything
+else you want to use in the plots, such as the mouse strain, the tissue, the treatment or
+the day.
+
+**For the example data there is nothing to fill in:** the filled-in sheet comes with
+Klonetix. This copies it into your working folder, where you can open it in Excel:
+
+```{r sheet}
+sheet <- example_sample_sheet()
+read_sample_sheet(sheet)
+```
+
+* `example_sample_sheet()`: copies the sheet into your working folder and gives its path,
+  kept as `sheet`.
+* `read_sample_sheet(sheet)`: checks the sheet and prints it.
+
+The columns:
+
+* `sample_name`: the name Klonetix gave the FASTQ file. This is how the sheet is matched
+  to the files, so it must not be changed.
+* `sample`: the sample the FASTQ file comes from. The two PCR replicates of one sample
+  have the same `sample`.
+* `replicate`: which PCR replicate the file is, `PCR1` or `PCR2`.
+* `strain`, `tissue`: information about the sample, added for this experiment. You can
+  add any columns you want, with any names.
+
+<div class="box">
+<b>For your own data</b>, make the sheet in three steps:
+<ol>
+<li>Let Klonetix write an empty sheet for your FASTQ folder:
+<code>sample_sheet_template(&quot;my_fastq_folder&quot;, &quot;sample_sheet.csv&quot;)</code>.
+It has one row per FASTQ file, with <code>sample_name</code> already filled in.</li>
+<li>Open <code>sample_sheet.csv</code> in Excel. Fill in <code>sample</code> and
+<code>replicate</code>, and add a column for each piece of information you want, as in the
+example sheet. Leave <code>sample_name</code> as it is. Save it as CSV, with the same
+name.</li>
+<li>In R: <code>sheet &lt;- &quot;sample_sheet.csv&quot;</code> and
+<code>read_sample_sheet(sheet)</code> to check it.</li>
+</ol>
+If you already keep your sample information in a table, add a <code>sample_name</code>
+column to it (the names from step 1) and use that table instead.
+</div>
+
+## Step 2: Count the barcodes
+
+Counting takes two functions. The first, `fastq_to_counts()`, finds the barcode in every
+read of every FASTQ file:
+
+```{r count-1}
+fastq_to_counts("GSE161662", "counts", spec = "SPLINTR")
+```
+
+* `"GSE161662"`: the folder with the FASTQ files.
+* `"counts"`: the folder for the results. The next function reads them. Everything printed,
+  with more detail, is also saved there in `fastq_to_counts_log.txt`, so you can read it
+  later.
+* `spec = "SPLINTR"`: the barcodes are SPLINTR barcodes.
+
+**Which reads are used.** With paired-end sequencing there are two FASTQ files per
+sample, R1 and R2. Klonetix finds out by itself which of them hold the barcode, uses both
+when both do (combining them into one, more reliable sequence), and prints what it found
+for every sample. Here the reads are single-end, 75 bp. To choose yourself, see
+`?klonetix_options` (`reads_mode`).
+
+Some reads hold no usable barcode, for example because the anchor, the vector sequence
+just before the barcode, is missing (**no barcode anchor**). The FASTQ files that lose 10%
+or more of their reads are named, with the reasons.
+
+The second, `generate_count_matrix()`, counts the reads of every barcode in every sample,
+corrects the sequencing errors, and makes the **count object**:
+
+```{r count-2}
+se <- generate_count_matrix("counts", reference = ref, barcode_length = "auto", starcode = TRUE)
+```
+
+```{r save-counts, include = FALSE, purl = FALSE}
+saveRDS(se, file.path("counts", "GSE161662_counts.rds"))
+```
+
+```{r count-facts, include = FALSE, purl = FALSE}
+P <- S4Vectors::metadata(se)$params
+big <- function(x) format(x, big.mark = ",")
+```
+
+* `"counts"`: the folder that `fastq_to_counts()` wrote.
+* `reference = ref`: the reference list. Without a list: `reference = NULL`.
+* `barcode_length = "auto"`: how many bases of each barcode are compared. The reads here
+  are 75 bp long and hold only the first part of the 60 bp barcode, so Klonetix chooses
+  the longest length that keeps at least 95% of the reads of every sample: here
+  **`r P$barcode_length` bp**, which keeps all but
+  `r sprintf("%.2f%%", 100 * P$reads_shorter_share)` of the reads.
+* `starcode = TRUE`: merge the sequencing errors into their barcode, so that they are not
+  counted as new barcodes. Two settings control this, and both can be changed:
+  `starcode_distance`, how many bases may differ (here `r P$starcode_distance`), and
+  `starcode_ratio`, how many times more reads the larger barcode must have for the smaller
+  one to be merged into it (here `r P$starcode_ratio`). For example:
+  `generate_count_matrix("counts", reference = ref, starcode_distance = 2, starcode_ratio = 10)`.
+  See `?generate_count_matrix`.
+
+Everything printed is also saved in `counts/generate_count_matrix_log.txt`.
+
+`se` is the **count object**, a SummarizedExperiment: the standard R object for a table of
+counts together with the information about its rows and columns. Here the rows are the
+barcodes, the columns the FASTQ files, and the values the reads. Every later step takes it
+and gives it back.
+
+<div class="box">
+<b>For your own data:</b> use your FASTQ folder and your <code>ref</code>.
+</div>
+
+## Step 3: Add the sample sheet to the counts
+
+If you took the short cut (in "The example data", above), `se` and `sheet` are already
+made: run the line below as it is.
+
+`add_sample_sheet()` adds the sample sheet to the count object:
+
+```{r add-sheet}
+se <- add_sample_sheet(se, sheet)
+```
+
+* `se`: the count object.
+* `sheet`: the sample sheet.
+
+The columns of the sheet are added to the count object, and the samples are renamed from
+their FASTQ file names to `sample` plus `replicate`, such as `NSG_mouse4_BM_PCR1`.
+
+If a FASTQ file has no row in the sheet, it is left out, and Klonetix names it. If a row
+of the sheet matches no FASTQ file, Klonetix names it too, together with the closest
+name, so a typing error is easy to find.
+
+## Step 4: Quality control
+
+`qc_summary()` checks every FASTQ file: how many of its reads gave a barcode, where the
+others went, and whether its two PCR replicates agree.
+
+```{r qc, fig.height = 7, fig.width = 10}
+qc_summary(se, file = "qc_report.txt")
+```
+
+* `se`: the count object.
+* `file = "qc_report.txt"`: also write the results into a text file, which you can open
+  or send on.
+
+For every PCR replicate, the table shows the reads in the FASTQ file, the reads with a
+barcode, the reads counted, the number of clones, the share of reads on the reference
+list, the share from another SPLINTR library, and how well the two PCR replicates agree
+(1 = identical). The last column says whether something is worth a look. Nothing is
+removed.
+
+The plot shows where the reads of every FASTQ file went. Every read is in exactly one
+colour, so the colours of a bar add up to all its reads (100% on the right):
+
+* **no barcode found**: the read does not hold the anchor (the vector sequence just
+  before the barcode), or is too short, or holds an N.
+* **anchor found, but not a barcode**: the read has the anchor, but the sequence after it
+  does not follow the fixed pattern of strong (G or C) and weak (A or T) bases of any
+  SPLINTR library; it differs at more than 2 positions. A sequencing error changes one or
+  two bases, not more, so this is other DNA, for example a PCR artefact, not a barcode
+  with errors. These reads are dropped.
+* **barcode of another library (not counted)**: a real SPLINTR barcode, but from a library
+  that is not counted (here mCherry; see below). These reads are not compared with the
+  reference list at all, so they are never also in the two colours below.
+* **barcode on the reference list** and **barcode not on the reference list**: the reads
+  of the counted library, split by whether their barcode is on the reference list. A
+  barcode not on the list is merged into its barcode when it is an error copy of it,
+  kept when it is found in more than one FASTQ file, and otherwise left out.
+
+Without a reference list, the last two colours are **barcode counted** and **barcode not
+counted** instead.
+
+The start of `qc_report.txt`:
+
+```{r qc-file, echo = FALSE, comment = "", purl = FALSE}
+qr <- readLines("qc_report.txt")
+cat(qr[seq_len(which(startsWith(qr, "====="))[3] - 1)], sep = "\n")
+```
+
+In this experiment the spleens of the NSG mice also hold reads from the SPLINTR mCherry
+library (up to a third of the reads in mouse 4). They are in both PCR replicates, so they
+are real, not noise. The paper counted the GFP library only, and so does Klonetix here: it counts the libraries
+that hold at least 5% of all barcode reads, and prints which.
+
+<div class="box">
+<b>For your own data:</b> look at the samples marked <code>look at this</code>. A pair of
+PCR replicates that agree much less than the others points to a failed PCR. To leave a
+sample out, delete its rows from the sample sheet.
+</div>
+
+## Step 5: PCR replicates
+
+The two PCR replicates of a sample should find nearly the same barcodes, at similar
+sizes. `plot_barcode_scatter()` compares them; each dot is a barcode:
+
+```{r pcr-scatter, fig.height = 5.5, fig.width = 6}
+plot_barcode_scatter(se, "Ptprca_mouse1_BM_PCR1", "Ptprca_mouse1_BM_PCR2")
+```
+
+* `se`: the count object.
+* `"Ptprca_mouse1_BM_PCR1"`, `"Ptprca_mouse1_BM_PCR2"`: the two PCR replicates to compare.
+
+A barcode found in only one PCR replicate is usually a few reads of amplification noise.
+`filter_pcr_replicates()` keeps, in each sample, only the barcodes found in both of its
+PCR replicates:
+
+```{r pcr-filter, fig.height = 5, fig.width = 10}
+se_f <- filter_pcr_replicates(se)
+```
+
+* `se`: the count object. `se_f` is the filtered count object. The plot shows how many
+  reads each sample kept.
+
+<div class="box">
+<b>For your own data:</b> put two of your PCR replicates into <code>plot_barcode_scatter()</code>.
+</div>
+
+## Step 6: Combine the PCR replicates
+
+`combine_PCR()` adds the two PCR replicates of each sample together into one sample:
+
+```{r combine}
+se_c <- combine_PCR(se_f)
+```
+
+* `se_f`: the filtered count object. `se_c` is the combined count object, one column per
+  sample. Because samples are sequenced to different depths, it also holds each barcode's
+  share of its sample, as counts per million (CPM).
+
+## Step 7: How alike are the samples?
+
+`plot_sample_correlation()` shows the correlation between every two samples: 1 means the
+same clones at the same sizes.
+
+```{r correlation, fig.height = 6.5, fig.width = 8}
+plot_sample_correlation(se_c)
+```
+
+* `se_c`: the combined count object.
+
+`plot_barcode_heatmap()` shows the largest clones (rows) in every sample (columns). Each
+row is scaled to its own mean, so red marks the samples where a clone is largest and blue
+where it is smallest:
+
+```{r heatmap, fig.height = 6.5, fig.width = 8}
+plot_barcode_heatmap(se_c, top_n = 50)
+```
+
+* `se_c`: the combined count object.
+* `top_n = 50`: show the 50 largest clones. `top_n = NULL` shows all of them, up to the 5,000 largest.
+
+## Step 8: Clone names and colours
+
+SPLINTR barcodes are long sequences, hard to show in a plot or to talk about.
+`generate_barcode_legend()` names them BC1, BC2, ... from the largest clone down (largest
+by its reads summed over all samples in `se_c`), and gives each one a fixed colour that
+every later plot uses:
+
+```{r legend}
+se_c <- generate_barcode_legend(se_c)
+```
+
+* `se_c`: the combined count object.
+
+`barcode_labels()` lists the largest clones, with their colour, reads, share of all reads,
+and the number of samples they are in:
+
+```{r labels}
+barcode_labels(se_c)
+```
+
+* `se_c`: the combined count object. `barcode_labels(se_c, n = 50)` shows 50.
+
+## Step 9: Clone sizes
+
+`plot_stacked_bar()` draws each sample as a bar; each colour is one clone, sized by its
+share of the sample:
+
+```{r stacked, fig.height = 6, fig.width = 10}
+plot_stacked_bar(se_c, top_n = 15)
+```
+
+* `se_c`: the combined count object.
+* `top_n = 15`: the 15 largest clones get their own colour; the rest are grey.
+  `top_n = NULL` colours every clone, but only about 20 colours can be told apart, so
+  beyond that clones share similar colours.
+
+In the bubble plot, `plot_barcode_bubbles()`, each column is a sample, each clone keeps
+the same height in every sample, and the size of a bubble is the clone's share of the
+sample:
+
+```{r bubbles, fig.height = 6, fig.width = 10}
+plot_barcode_bubbles(se_c, top_n = 200)
+```
+
+* `se_c`: the combined count object.
+* `top_n = 200`: show the 200 largest clones.
+
+### Changing a plot
+
+Every plot function gives back the plot, so you can keep it, change it and save it. The
+plots are ggplot2 plots:
+
+```{r change-plot, fig.height = 6, fig.width = 10, message = FALSE}
+library(ggplot2)
+p <- plot_stacked_bar(se_c, top_n = 15)
+p <- p + labs(title = "The 15 largest clones in each sample") + theme(text = element_text(size = 14))
+p
+ggsave("stacked_bar.png", p, width = 10, height = 6)
+```
+
+* `p <- plot_stacked_bar(se_c, top_n = 15)`: keep the plot as `p`.
+* `labs(title = ...)`: a new title. `labs(x = ..., y = ...)` changes the axis titles.
+* `theme(text = element_text(size = 14))`: all text at 14 points.
+  `theme(legend.position = "none")` hides the legend.
+* `ggsave("stacked_bar.png", p, width = 10, height = 6)`: save it as a file, 10 by 6
+  inches. A name ending in `.pdf` saves a PDF.
+
+The numbers behind any plot are in `p$data`.
+
+## Step 10: Maps of samples and of clones: PCA and UMAP
+
+PCA and UMAP draw data with many dimensions on a flat map, so that things that are alike
+end up close together.
+
+**PCA of samples.** `plot_sample_pca()` places each sample by the shares of all its
+clones. The axes are the two directions along which the samples differ most, and each
+says how much of the differences it shows. PCA has no random element, so it suits a small
+number of samples:
+
+```{r pca-samples, fig.height = 5.5}
+plot_sample_pca(se_c, color_by = "tissue")
+```
+
+* `se_c`: the combined count object.
+* `color_by = "tissue"`: any column of the sample sheet.
+
+**UMAP of samples.** `run_sample_umap()` does the same with UMAP, here on the PCR
+replicates, coloured by sample, so the two PCR replicates of a sample should sit
+together. UMAP can separate groups more clearly than PCA, but its distances are not to
+scale, and with few samples it is less reliable:
+
+```{r umap-samples, fig.height = 5.5}
+run_sample_umap(se_f)
+```
+
+* `se_f`: the filtered count object, before the PCR replicates are combined.
+
+**PCA of clones.** `plot_barcode_pca()` does the same for clones: each of the 500 largest
+clones is a dot, placed by its share of every sample. The size of a dot is the clone's
+share of all reads, and its colour the tissue where the clone is largest:
+
+```{r pca-clones, fig.height = 5.5}
+plot_barcode_pca(se_c, color_by = "tissue")
+```
+
+* `se_c`: the combined count object.
+* `color_by = "tissue"`: any column of the sample sheet. Leave it out to give every clone
+  its own colour from Step 8.
+
+**UMAP of clones.** `run_barcode_umap()` draws each of the 500 largest clones as a dot,
+placed by its share of every sample, so clones that grow in the same samples sit together. The size of a dot is the
+clone's share of all reads, and its colour the tissue where the clone is largest:
+
+```{r umap-clones, fig.height = 5.5}
+run_barcode_umap(se_c, color_by = "tissue")
+```
+
+* `se_c`: the combined count object.
+* `color_by = "tissue"`: any column of the sample sheet. Leave it out to give every clone
+  its own colour from Step 8. `top_n = 1000` draws more clones.
+
+Here the clones that are largest in the baseline form a group of their own, away from the
+others: clones that were common before transplant but did not grow in the mice.
+
+## Step 11: Clones shared between samples
+
+`upsetplot_barcode_overlap()` draws an UpSet plot, which shows which clones are found in
+which samples:
+
+```{r upset, fig.height = 7, fig.width = 10}
+upsetplot_barcode_overlap(se_c, min_intersection_size = 10)
+```
+
+* `se_c`: the combined count object.
+* `min_intersection_size = 10`: show only the groups of at least 10 clones.
+
+Each bar is the number of clones found in exactly the samples marked by the black dots
+below it. The bars on the left are the number of clones in each sample.
+
+## Step 12: Clone numbers and diversity
+
+A sample sequenced more deeply shows more small clones. So that samples compare fairly,
+every sample is first **subsampled** to the same number of reads: reads are drawn at
+random, without replacement, down to the read count of the smallest sample, and this is
+repeated 20 times and averaged. **Richness** is the number of clones. **Shannon
+diversity** is given as a number of clones too: the number of equally large clones that
+would be as diverse as the sample. A sample with a few dominant clones has a Shannon
+diversity far below its richness.
+
+```{r diversity-table}
+diversity_table(se_c)
+```
+
+* `se_c`: the combined count object. One row per sample: the reads it was subsampled to,
+  its richness (`clones`) and its Shannon diversity.
+
+To use all reads, with no subsampling, add `depth = "none"`; to subsample to a number of
+your choice, give it, such as `depth = 100000`. The same works in `plot_diversity()`.
+
+`plot_diversity()` plots one measure for every sample:
+
+```{r richness, fig.height = 4.5, fig.width = 7}
+plot_diversity(se_c, measure = "richness", x = "strain")
+```
+
+* `se_c`: the combined count object.
+* `measure = "richness"`: the number of clones.
+* `x = "strain"`: one column of dots per strain, one panel per tissue. Any column of the
+  sample sheet can be used. The baseline has no strain, so it is left out.
+
+```{r shannon, fig.height = 4.5, fig.width = 7}
+plot_diversity(se_c, measure = "shannon", x = "strain")
+```
+
+* `measure = "shannon"`: Shannon diversity.
+
+## Step 13: Save the results
+
+`export_results()` writes all the results into one folder:
+
+```{r export}
+export_results(se_c, "results")
+```
+
+* `se_c`: the combined count object.
+* `"results"`: the folder to write into. It gets tables (CSV, open them in Excel) of the
+  reads and the share of every clone in every sample, the sample information, and the
+  clone names, colours and sequences, plus the count object itself.
+
+```{r purl, echo = FALSE, results = "hide", purl = FALSE}
+system2(file.path(R.home("bin"), "Rscript"), c("-e", shQuote(sprintf("knitr::purl('%s', output = '%s', quiet = TRUE)",
+        knitr::current_input(dir = TRUE), file.path(normalizePath("results"), "analysis.R")))))
+```
+
+## Reporting a problem
+
+If something does not work, run this in the same R session, right after the problem:
+
+```{r problem-report, eval = FALSE, purl = FALSE}
+problem_report()
+```
+
+It writes a file called `klonetix_problem_report.txt` into your working folder, with the
+versions of R and Klonetix, your operating system and the last error. It holds no data.
+
+Then email azadian.es@wehi.edu.au with:
+
+1. the file `klonetix_problem_report.txt`;
+2. the code you ran, copied from your script;
+3. everything R printed, from the line you ran to the error (copy and paste it as text,
+   or a screenshot if you cannot copy). For a counting step, the log file in the counts
+   folder (`fastq_to_counts_log.txt` or `generate_count_matrix_log.txt`) has all of it;
+4. which step of this guide you were at, and what you expected to happen.
+
+With these, most problems can be found without coming back to you with questions.
